@@ -7,11 +7,18 @@ description: Analyze course transcript files (.srt) to discover teachable projec
 
 Analyze course transcripts (.srt files) to discover and catalog projects taught in the course. Produces a manifest file (`project-findings.json`) that can be used for immediate or future project generation.
 
+## Purpose
+
+This skill scans course transcript files (.srt) and identifies hands-on coding projects that can be synthesized into working implementations.
+
 ## When to Use
 
+- At the start of course processing
 - Scanning a course to see what projects it contains
 - Creating a catalog before deciding which projects to generate
 - Preparing for batch processing of multiple courses
+- When you need to identify what projects are taught in a course
+- Before running project generation
 - Any request to analyze or discover projects from transcripts
 
 ## Prerequisites
@@ -19,11 +26,74 @@ Analyze course transcripts (.srt files) to discover and catalog projects taught 
 - Current working directory should be a course folder containing `.srt` files
 - SRT files may be in the root or organized in module subfolders
 
+## Capabilities
+
+1. **Scan transcript files** - Find and read .srt files in course directories
+2. **Identify projects** - Recognize hands-on coding projects vs theoretical content
+3. **Map source files** - Track which transcripts belong to which project
+4. **Classify complexity** - Beginner, intermediate, or advanced
+5. **Detect tech stack** - Frameworks, languages, tools used
+
+## Output
+
+Creates two files in the course root:
+
+### progress.json (ALWAYS created first)
+
+This file is created **immediately** before any scanning begins. This ensures every touched course has a marker file, even if no projects are found.
+
+```json
+{
+  "status": "started",
+  "started_at": "2024-01-15T10:30:00Z",
+  "completed_at": null
+}
+```
+
+After processing completes (regardless of whether projects were found):
+
+```json
+{
+  "status": "complete",
+  "started_at": "2024-01-15T10:30:00Z",
+  "completed_at": "2024-01-15T10:35:00Z"
+}
+```
+
+### project-findings.json
+
+Created after analysis. Contains discovered projects or records that none were found.
+
+```json
+{
+  "course_path": "/path/to/course",
+  "discovered_at": "2024-01-15T10:30:00Z",
+  "discovery_version": "1.0",
+  "has_projects": true,
+  "projects": [
+    {
+      "id": "proj_001",
+      "name": "Job Portal Application",
+      "synthesized_name": "Project_AdvancedJobPortal",
+      "description": "Full-stack job portal with authentication...",
+      "source_srts": ["01 - Introduction.srt", "02 - Setup.srt"],
+      "tech_stack": ["Next.js", "TypeScript", "Prisma"],
+      "complexity": "advanced",
+      "generation_status": "not_started"
+    }
+  ],
+  "skipped_srts": ["00 - Course Overview.srt"],
+  "no_project_reason": null
+}
+```
+
 ## Workflow
 
-### Step 1: Check/Create Progress Tracking
+### Step 1: Check/Create Progress Tracking (CRITICAL - DO THIS FIRST)
 
-First, check for existing `progress.json` in the course root:
+**This step must happen BEFORE any file scanning or analysis.**
+
+Check for existing `progress.json` in the course root:
 
 ```javascript
 // Check states:
@@ -32,11 +102,11 @@ First, check for existing `progress.json` in the course root:
 // 3. No progress.json → Fresh course, proceed
 ```
 
-**If status is "complete"**: Inform user the course was already processed. Ask if they want to re-run discovery.
+**If status is "complete"**: Course already processed. Skip unless user explicitly requests re-run.
 
 **If status is "started"**: Previous run was interrupted. Clean up any partial `CODE/__CC_Projects/` folder and restart.
 
-**If no progress.json**: Create it with status "started":
+**If no progress.json**: Create it **IMMEDIATELY** with status "started":
 
 ```json
 {
@@ -45,6 +115,8 @@ First, check for existing `progress.json` in the course root:
   "completed_at": null
 }
 ```
+
+**Why this matters**: Even if the course has zero projects, the `progress.json` file serves as a marker that this course has been scanned. Without it, future agents would repeatedly re-scan courses that contain no projects.
 
 ### Step 2: Locate SRT Files
 
@@ -64,7 +136,17 @@ Collect all paths relative to course root.
 
 Read each SRT file **in sorted order** (order matters for tracking project continuity).
 
-For each file, analyze content to determine:
+#### Handling Large Courses
+
+For courses with 50+ SRT files:
+1. Read first and last files of each section
+2. Sample every 3rd-5th file in the middle
+3. Focus on files with project-indicative names
+4. Skip obvious theory files (intro, conclusion, quiz)
+
+#### Project State Transitions
+
+For each file, analyze content to determine project state:
 
 **PROJECT STARTS when instructor:**
 - Introduces hands-on coding exercise
@@ -199,6 +281,38 @@ To generate all projects, use the project-generator skill.
 To generate specific projects, specify by name or ID.
 ```
 
+### Step 7: Update Progress to Complete
+
+After writing `project-findings.json`, update `progress.json` to mark the course as complete:
+
+```json
+{
+  "status": "complete",
+  "started_at": "2025-01-15T10:30:00.000Z",
+  "completed_at": "2025-01-15T10:35:00.000Z"
+}
+```
+
+**This step happens regardless of whether projects were found.** A course with `has_projects: false` still gets marked complete so future agents know not to re-scan it.
+
+## Project Identification Signals
+
+**Positive signals** (indicates a project):
+- "Let's build..."
+- "Create a new project..."
+- "npm create / npx create-..."
+- File creation instructions
+- Database setup
+- API route implementation
+- Component building
+
+**Negative signals** (likely theoretical):
+- "In this lecture we'll learn about..."
+- Pure concept explanation
+- No code shown
+- Quiz or assessment
+- Course recap
+
 ## Important Notes
 
 ### DO NOT in Discovery Phase
@@ -207,7 +321,12 @@ To generate specific projects, specify by name or ID.
 - Write any files except `progress.json` and `project-findings.json`
 - Modify or delete SRT files
 
-### Naming Convention for synthesized_name
+### Be Conservative
+- Only mark as project if there's clear hands-on content
+- Group correctly - One project may span multiple lectures
+- Note gaps - Projects may have intermissions with unrelated content
+
+### Synthesized Name Format
 
 Pattern: `Project_[Framework][CoreFeature][Distinguisher]`
 
@@ -216,6 +335,9 @@ Examples:
 - `Project_NodeExpressRestAPI`
 - `Project_PythonFlaskBlogAuth`
 - `Project_VueEcommerceCart`
+- "Job Portal" → `Project_JobPortal`
+- "E-commerce Store with Stripe" → `Project_EcommerceStoreWithStripe`
+- "React Native Weather App" → `Project_ReactNativeWeatherApp`
 
 Rules:
 - Always prefix with `Project_`
